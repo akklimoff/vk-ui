@@ -87,6 +87,21 @@ def test_history_media_ask_for_photo_sizes_in_message_order():
     assert more["start_from"] == "9/1"
 
 
+def test_history_reads_newer_pages_and_windows_from_a_message():
+    class HistoryApi(FakeApi):
+        def getHistory(self, **params):
+            self.sent.append(params)
+            return {"items": []}
+
+    client = client_with(FakeSession())
+    client.api = HistoryApi()
+    client.history_page(2000000001, 200, after_id=500)
+    client.history_around(2000000001, 600, 100)
+    newer, around = client.api.sent
+    assert (newer["start_message_id"], newer["offset"], newer["count"]) == (500, -200, 200)
+    assert (around["start_message_id"], around["offset"], around["count"]) == (600, -100, 200)
+
+
 NEW_MESSAGE, MESSAGE_FLAGS = 4, 3
 
 

@@ -16,7 +16,7 @@
 
 {% macro photos(list) %}{% set n = list|length %}
 <div class="photos{{ ' grid n' ~ (n if n < 5 else 'many') if n > 1 }}">{% for a in list %}
-  <a class="photo"{{ shot(a) }}>{% set w, h = a.fit(320) %}<img src="{{ a.preview }}" width="{{ w }}" height="{{ h }}" alt="фото" loading="lazy"></a>{% endfor %}
+  <a class="photo"{{ shot(a) }}>{% set w, h = a.fit(280) %}<img src="{{ a.preview }}" width="{{ w }}" height="{{ h }}" alt="фото" loading="lazy"></a>{% endfor %}
 </div>{% endmacro %}
 
 {# видео и кружок: по щелчку — плеер VK в окне; без JS ссылка ведёт в VK #}

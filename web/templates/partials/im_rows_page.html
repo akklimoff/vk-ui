@@ -1,6 +1,8 @@
 {% set c = chat %}
-{% if before %}{% if c.oldest %}<div class="im-more" hx-get="/im/{{ c.peer_id }}/messages?before={{ c.oldest }}" hx-trigger="near once" hx-swap="outerHTML"></div>{% endif %}{% endif %}
+{% if (before or whole) and c.oldest %}<div class="im-more" hx-get="/im/{{ c.peer_id }}/messages?before={{ c.oldest }}" hx-trigger="near once" hx-swap="outerHTML"></div>{% endif %}
 {% with rows = c.rows, tz = c.tz %}{% include "partials/im_rows.html" %}{% endwith %}
-{% if after is not none %}
+{% if whole and not c.rows %}<div class="im-empty">Сообщений пока нет</div>{% endif %}
+{% if c.newest %}{% set last = c.rows[-1].message %}<div class="im-newer" hx-get="/im/{{ c.peer_id }}/messages?since={{ c.newest }}&last_from={{ 0 if last.action else last.from_id }}&last_ts={{ last.ts }}" hx-trigger="near once" hx-swap="outerHTML"></div>{% endif %}
+{% if after is not none or whole %}
 <div id="chat-state" hx-swap-oob="true" data-out-read="{{ c.out_read }}" hidden></div>
 {% endif %}

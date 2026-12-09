@@ -142,7 +142,11 @@ html.im-modal, html.im-modal body { overflow: hidden; }
 .im-unread { display: flex; align-items: center; gap: 1ch; padding: 14px 12px; color: var(--vk-text-3); font-size: 13px; line-height: 16px; }
 .im-unread::before, .im-unread::after { content: ""; flex: 1; height: 1px; background: var(--vk-sep-2); }
 .im-action { padding: 8px 0; text-align: center; color: var(--vk-subhead); font-size: 13px; line-height: 16px; }
-.msg { position: relative; margin: 1px 0; padding: 8px 8px 8px 54px; border-radius: 12px; background: transparent; box-shadow: none; }
+/* продолжение серии без аватарки и имени — вплотную к предыдущему, как в VK: на экран входит больше переписки */
+.msg { position: relative; margin: 0; padding: 3px 8px 3px 54px; border-radius: 12px; background: transparent; box-shadow: none; }
+.msg.head { margin-top: 4px; padding-top: 8px; }
+.msg.flash { animation: im-flash 1.8s ease-out; }
+@keyframes im-flash { 0%, 40% { background: color-mix(in srgb, var(--vk-accent) 22%, transparent); } 100% { background: transparent; } }
 .msg:hover, .msg:focus-within { background: var(--vk-row-hover); z-index: 3; }
 .msg > .ava { position: absolute; left: 8px; top: 8px; }
 .msg .info { float: right; display: flex; align-items: center; gap: 2px; height: 14px; margin: 0 2px 0 12px; color: var(--vk-text-2); font-size: 11px; line-height: 11px; }
@@ -174,7 +178,7 @@ html.im-modal, html.im-modal body { overflow: hidden; }
 .photos { margin: 4px 0; }
 .photos .photo { display: inline-block; max-width: 100%; }
 .photos img { display: block; max-width: 100%; height: auto; border-radius: 12px; background: var(--vk-secondary); }
-.photos.grid { display: grid; gap: 2px; max-width: 400px; overflow: hidden; border-radius: 12px; grid-template-columns: repeat(3, 1fr); }
+.photos.grid { display: grid; gap: 2px; max-width: 340px; overflow: hidden; border-radius: 12px; grid-template-columns: repeat(3, 1fr); }
 .photos.n2, .photos.n3, .photos.n4 { grid-template-columns: repeat(2, 1fr); }
 .photos.grid .photo { display: block; aspect-ratio: 1; }
 .photos.grid img { width: 100%; height: 100%; object-fit: cover; border-radius: 0; }

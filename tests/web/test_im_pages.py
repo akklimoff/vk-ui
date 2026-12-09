@@ -8,7 +8,7 @@ from tests.web.conftest import AUTH
 from tests.web.fakes import FakeVk
 from tests.web.im_fixtures import CONVERSATIONS, HISTORY, PEER_CHAT, PEER_USER, UPLOADED_VOICE
 from web.app import create_app
-from web.im.routes import NEVER_SHOWN
+from web.im.routes import AROUND, HEAD, NEVER_SHOWN, PAGE
 
 
 @pytest.fixture
@@ -65,18 +65,81 @@ def test_poll_without_news_is_empty(client):
 def test_older_page_replaces_sentinel(client):
     r = client.get(f"/im/{PEER_CHAT}/messages?before=499", auth=AUTH, headers={"HX-Request": "true"})
     assert r.status_code == 200
-    assert client.app.state.vk.calls[-1] == ("history", PEER_CHAT, 40, 499)
+    assert client.app.state.vk.calls[-1] == ("history", PEER_CHAT, PAGE, 499)
     assert 'class="im-more"' not in r.text                         # страница неполная — старее ничего нет
 
 
 def test_full_page_keeps_sentinel_on_oldest(client):
-    full = {**HISTORY, "items": [{**HISTORY["items"][1], "id": 600 - i} for i in range(50)]}
+    full = {**HISTORY, "items": [{**HISTORY["items"][1], "id": 600 - i} for i in range(PAGE)]}
     client.app.state.vk = FakeVk("t")
     client.app.state.vk.history_page = lambda *a, **k: full
     r = client.get(f"/im/{PEER_CHAT}/messages?before=600", auth=AUTH, headers={"HX-Request": "true"})
-    assert 'class="im-more"' in r.text and "before=551" in r.text
+    assert 'class="im-more"' in r.text and f"before={601 - PAGE}" in r.text
     r = client.get(f"/im?sel={PEER_CHAT}", auth=AUTH)
     assert 'class="im-more"' in r.text
+
+
+def chat_items(newest, oldest):
+    return [{**HISTORY["items"][1], "id": i} for i in range(newest, oldest - 1, -1)]
+
+
+def test_jump_to_message_replaces_the_feed_with_a_window_around_it(client):
+    vk = client.app.state.vk = FakeVk("t")
+    vk.history_around = lambda peer_id, message_id, half: (
+        vk.calls.append(("around", peer_id, message_id, half)) or {**HISTORY, "items": chat_items(700, 501)})
+    hx = {"HX-Request": "true"}
+    r = client.get(f"/im/{PEER_CHAT}/around/600", auth=AUTH, headers=hx)
+    assert r.status_code == 200 and vk.calls[-1] == ("around", PEER_CHAT, 600, AROUND)
+    assert 'data-id="600"' in r.text and "before=501" in r.text
+    assert 'class="im-newer"' in r.text and "since=700" in r.text and "last_from=" in r.text
+    assert 'id="chat-state"' in r.text and 'class="im-unread"' not in r.text
+    assert client.get(f"/im/{PEER_CHAT}/around/600", auth=AUTH).status_code == 303
+
+
+def test_window_ending_on_a_service_action_breaks_the_series_of_the_next_page(client):
+    vk = client.app.state.vk = FakeVk("t")
+    action = {**HISTORY["items"][3], "id": 700}
+    vk.history_around = lambda *a: {**HISTORY, "items": [action] + chat_items(699, 501)}
+    r = client.get(f"/im/{PEER_CHAT}/around/600", auth=AUTH, headers={"HX-Request": "true"})
+    assert "since=700&last_from=0&" in r.text
+
+
+def test_window_that_reaches_the_newest_message_stays_live(client):
+    r = client.get(f"/im/{PEER_CHAT}/around/500", auth=AUTH, headers={"HX-Request": "true"})
+    assert 'data-id="502"' in r.text and "before=499" in r.text and 'class="im-newer"' not in r.text
+
+
+def test_newer_page_continues_the_window_until_the_newest(client):
+    hx = {"HX-Request": "true"}
+    r = client.get(f"/im/{PEER_CHAT}/messages?since=500&last_from=11&last_ts=1788876120", auth=AUTH, headers=hx)
+    assert client.app.state.vk.calls[-1] == ("newer", PEER_CHAT, PAGE, 500)
+    assert 'data-id="501"' in r.text and 'data-id="502"' in r.text and 'data-id="500"' not in r.text
+    assert 'class="im-newer"' not in r.text and 'class="im-more"' not in r.text
+    client.app.state.vk.history_page = lambda *a, **k: {**HISTORY, "items": chat_items(1000 + PAGE, 1001)}
+    r = client.get(f"/im/{PEER_CHAT}/messages?since=1000", auth=AUTH, headers=hx)
+    assert f"since={1000 + PAGE}" in r.text
+
+
+def test_back_to_latest_renders_the_head_with_older_edge(client):
+    client.app.state.vk = FakeVk("t")
+    client.app.state.vk.history_page = lambda *a, **k: {**HISTORY, "items": chat_items(600, 601 - HEAD)}
+    r = client.get(f"/im/{PEER_CHAT}/messages?latest=1", auth=AUTH, headers={"HX-Request": "true"})
+    assert 'data-id="600"' in r.text and f"before={601 - HEAD}" in r.text and 'id="chat-state"' in r.text
+
+
+def test_send_from_a_window_replaces_the_feed_with_the_head(client):
+    r = client.post(f"/im/{PEER_CHAT}/send", data={"text": "из окна", "after": "300", "latest": "true"},
+                    auth=AUTH, headers={"HX-Request": "true"})
+    assert r.status_code == 200
+    assert r.headers["HX-Retarget"] == "#messages" and r.headers["HX-Reswap"] == "innerHTML"
+    assert 'data-id="499"' in r.text and 'data-id="503"' in r.text
+
+
+def test_chat_polls_only_while_the_feed_is_live(client):
+    r = client.get(f"/im?sel={PEER_CHAT}", auth=AUTH)
+    poll = r.text.split('id="chat-poll"')[1].split(">")[0]
+    assert poll.count("!imDetached()") == 3
+    assert "latest: imDetached()" in r.text and '@im-goto.window="goto($event.detail.id)"' in r.text
 
 
 def test_send_text_appends_sent_message(client):
@@ -184,6 +247,9 @@ def test_send_counts_as_sent_when_only_rendering_fails(client):
     client.app.state.vk.history_page = rate_limited
     r = client.post(f"/im/{PEER_CHAT}/send", data={"text": "ещё", "after": "502"}, auth=AUTH, headers={"HX-Request": "true"})
     assert r.status_code == 200 and json.loads(r.headers["HX-Trigger"])["toast"] == "Отправлено" and "<article" not in r.text
+    assert "im-latest" not in json.loads(r.headers["HX-Trigger"])
+    r = client.post(f"/im/{PEER_CHAT}/send", data={"text": "ещё", "latest": "true"}, auth=AUTH, headers={"HX-Request": "true"})
+    assert json.loads(r.headers["HX-Trigger"]) == {"toast": "Отправлено", "im-latest": True}
 
 
 def test_im_page_wears_the_vk_shell(client):
@@ -246,7 +312,7 @@ def test_photo_opens_in_viewer(client):
     assert 'data-full="https://cdn.example/p_w.jpg"' in r.text and '@click.prevent="view($el)"' in r.text
     assert """data-sizes='[[604, "https://cdn.example/p_x.jpg"], [1280, "https://cdn.example/p_w.jpg"]]'""" in r.text
     assert 'data-save="/im/media?u=https%3A%2F%2Fcdn.example%2Fp_w.jpg&amp;name=' in r.text
-    assert 'src="https://cdn.example/p_x.jpg" width="320" height="320"' in r.text   # у фикстуры нет высоты — квадрат
+    assert 'src="https://cdn.example/p_x.jpg" width="280" height="280"' in r.text   # у фикстуры нет высоты — квадрат
     assert 'class="im-viewer"' in r.text and 'id="messages" class="im-messages" x-ref="list" data-gallery' in r.text
     assert 'class="im-scroll"' in r.text
 
@@ -279,6 +345,7 @@ def test_media_panel_has_tabs_and_pages_on(client):
     r = client.get(f"/im/{PEER_CHAT}/media", auth=AUTH, headers=hx)
     assert r.status_code == 200 and 'class="im-media-items photo" data-gallery' in r.text
     assert 'data-full="https://cdn.example/full.jpg"' in r.text and 'src="https://cdn.example/t.jpg"' in r.text
+    assert 'data-msg="9"' in r.text
     assert f'hx-get="/im/{PEER_CHAT}/media?type=photo&start_from=9/1"' in r.text
     assert r.text.count('class="im-tabs"') == 1 and ">Голосовые<" in r.text
     more = client.get(f"/im/{PEER_CHAT}/media?start_from=9/1", auth=AUTH, headers=hx)

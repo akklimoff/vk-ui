@@ -12,6 +12,12 @@ function dialogsState() {
   return { count: Math.max(1, list.querySelectorAll(":scope > li.dlg").length), v: list.dataset.version || "" };
 }
 
+// лента — окно вокруг сообщения, к которому перешли, и голова чата ниже не загружена: поллинг и отправка дописали бы
+// новые под окном через дыру
+function imDetached() {
+  return !!document.querySelector("#messages > .im-newer");
+}
+
 // пока открыт поток событий long poll, частый поллинг не нужен: новое приходит сигналом, редкий тик — подстраховка
 function imLive() {
   return window.imEvents?.readyState === EventSource.OPEN;
@@ -48,6 +54,8 @@ function since(ts, now, tz) {
 // лента — flex column-reverse: scrollTop отсчитывается от низа и при прокрутке вверх уходит в минус
 const fromBottom = (s) => Math.abs(s.scrollTop);
 const fromTop = (s) => s.scrollHeight - s.clientHeight - Math.abs(s.scrollTop);
+// страница — 200 сообщений, ответ ~0,6 с: за столько экранов до края быстрая прокрутка не успевает в него упереться
+const AHEAD_SCREENS = 6;
 
 // просмотрщик и плеер закрываются кнопкой «назад», как в мобильном VK: на время показа в истории лишняя запись.
 // Её popstate перехватывается до htmx — иначе он восстановил бы из истории страницу чата целиком
@@ -264,26 +272,48 @@ document.addEventListener("alpine:init", () => {
     let stuckChip = null;
     let picked = null;
     return {
-      peerId, outRead, unread, panel: null, atBottom: true, pending: 0,
+      peerId, outRead, unread, panel: null, atBottom: true, pending: 0, detached: false,
       init() {
         this.$el.addEventListener("htmx:beforeSwap", (e) => this.remember(e));
         this.$el.addEventListener("htmx:afterSwap", (e) => this.settle(e));
         // сентинел старых страниц подхватывает htmx; просим страницу, как только он готов, если верх ленты уже близко
         this.$el.addEventListener("htmx:afterProcessNode", (e) => {
-          if (e.target.classList?.contains("im-more")) requestAnimationFrame(() => this.prefetch());
+          if (e.target.matches?.(".im-more, .im-newer")) requestAnimationFrame(() => this.prefetch());
         });
         this.$el.addEventListener("click", (e) => this.pick(e));
+        // htmx не повторяет trigger «once»: после ошибки VK сентинел молчал бы, а окно перехода так и осталось бы без поллинга
+        this.$el.addEventListener("htmx:afterRequest", (e) => {
+          const edge = e.detail.elt;
+          if (e.detail.successful || !edge.matches?.(".im-more, .im-newer") || !edge.isConnected) return;
+          setTimeout(() => {
+            if (!edge.isConnected) return;
+            const fresh = edge.cloneNode(false);
+            edge.replaceWith(fresh);
+            htmx.process(fresh);
+          }, 3000);
+        });
         requestAnimationFrame(() => { this.markStuck(); this.prefetch(); });
       },
-      // своп в ленте: поллинг и отправка дописывают снизу, сентинел — старые сверху; сентинел заменяется
-      // целиком, поэтому после свопа своп узнаётся по запомненной цели, а не по месту в документе
+      // своп в ленте: поллинг и отправка дописывают снизу, сентинелы — старые сверху и новые снизу окна перехода,
+      // переход и возврат к голове заменяют ленту целиком; сентинел заменяется целиком, поэтому после свопа своп
+      // узнаётся по запомненной цели, а не по месту в документе
       remember(e) {
         const target = e.detail.target;
         const list = this.$refs.list;
         const older = target.classList.contains("im-more") && list.contains(target);
-        if (!e.detail.shouldSwap || (target !== list && !older)) return;
-        anchor = { target, older, stick: !older && this.nearBottom(), before: Number(lastRendered().after), row: null, top: 0 };
-        if (anchor.stick) return;
+        const newer = target.classList.contains("im-newer") && list.contains(target);
+        const path = e.detail.pathInfo?.requestPath || "";
+        const jump = Number(path.match(/\/around\/(\d+)/)?.[1]) || null;
+        // отправка из окна возвращает голову чата целиком: latest у неё в теле POST, а не в адресе
+        const reset = jump === null && (/[?&]latest=(1|true)\b/.test(path) || e.detail.xhr?.getResponseHeader("HX-Reswap") === "innerHTML");
+        // поллинг или отправка, ушедшие до перехода, дописали бы голову чата под окно
+        if (target === list && !jump && !reset && imDetached()) e.detail.shouldSwap = false;
+        if (!e.detail.shouldSwap || (target !== list && !older && !newer)) return;
+        // пустая последняя страница новых — одни пробелы, afterSwap на неё не приходит
+        if (newer) queueMicrotask(() => { this.detached = imDetached(); });
+        anchor = { target, older, newer, jump, reset, stick: !older && !newer && this.nearBottom(),
+                   before: Number(lastRendered().after), row: null, top: 0 };
+        if (anchor.stick || jump || reset) return;
         const row = this.firstVisible();
         if (row) { anchor.row = row; anchor.top = row.getBoundingClientRect().top; }
       },
@@ -300,15 +330,26 @@ document.addEventListener("alpine:init", () => {
           const list = this.$refs.list;
           const scroller = this.$refs.scroller;
           this.dedupe();
-          if (done.older) this.dedupeDays();
+          this.dedupeDays();
           if (list.querySelector(":scope > [data-id]")) list.querySelector(":scope > .im-empty")?.remove();
+          const wasDetached = this.detached;
+          this.detached = imDetached();
+          // пока лента была окном, сигналы long poll отбрасывались: новое за это время забирается сразу
+          if (wasDetached && !this.detached) htmx.trigger("#chat-poll", "poke");
+          if (done.jump || done.reset) this.pending = 0;
+          if (done.jump) {
+            if (!this.reveal(done.jump)) {
+              scroller.scrollTop = 0;
+              toast("Сообщение не найдено — возможно, удалено", "bad");
+            }
+          }
           // браузер держит отступ от низа ленты: дописанное снизу сдвинуло бы читаемое, если лента отмотана вверх
-          if (done.stick) scroller.scrollTop = 0;
+          else if (done.stick || done.reset) scroller.scrollTop = 0;
           else if (done.row?.isConnected) {
             const shift = done.row.getBoundingClientRect().top - done.top;
             if (shift) scroller.scrollTop += shift;
           }
-          if (!done.stick && !done.older) this.pending += this.arrived(done.before);
+          if (!done.stick && !done.older && !done.newer && !done.jump && !done.reset) this.pending += this.arrived(done.before);
           this.markTicks();
           this.markStuck();
           this.prefetch();
@@ -368,13 +409,42 @@ document.addEventListener("alpine:init", () => {
           this.prefetch();
         });
       },
-      // старые сообщения просятся за пару экранов до верха: пока лента докрутится, они уже на месте
+      // соседние страницы просятся заранее: пока лента докрутится до края, они уже на месте
       prefetch() {
         const scroller = this.$refs.scroller;
-        // скрытая лента (на телефоне открыт список) имеет нулевую высоту и «всегда у верха» — грузила бы всю историю
-        if (!scroller.clientHeight || fromTop(scroller) > 2 * scroller.clientHeight) return;
-        const more = this.$refs.list.querySelector(":scope > .im-more");
+        // скрытая лента (на телефоне открыт список) имеет нулевую высоту и «всегда у края» — грузила бы всю историю
+        if (!scroller.clientHeight) return;
+        const ahead = AHEAD_SCREENS * scroller.clientHeight;
+        const more = fromTop(scroller) <= ahead && this.$refs.list.querySelector(":scope > .im-more");
         if (more) htmx.trigger(more, "near");
+        const newer = fromBottom(scroller) <= ahead && this.$refs.list.querySelector(":scope > .im-newer");
+        if (newer) htmx.trigger(newer, "near");
+      },
+      // переход к сообщению из просмотрщика фото: загруженное — прокрутить, нет — лента становится окном вокруг него
+      goto(id) {
+        if (!id) return;
+        if (matchMedia("(max-width: 767px)").matches) this.panel = null;
+        if (this.row(id)) {
+          this.reveal(id);
+          return;
+        }
+        htmx.ajax("GET", `/im/${this.peerId}/around/${id}`, { target: this.$refs.list, swap: "innerHTML" });
+      },
+      latest() {
+        htmx.ajax("GET", `/im/${this.peerId}/messages?latest=1`, { target: this.$refs.list, swap: "innerHTML" });
+      },
+      row(id) {
+        return this.$refs.list.querySelector(`:scope > [data-id="${id}"]`);
+      },
+      reveal(id) {
+        const row = this.row(id);
+        if (!row) return false;
+        row.scrollIntoView({ block: "center" });
+        row.classList.remove("flash");
+        void row.offsetWidth;
+        row.classList.add("flash");
+        row.addEventListener("animationend", () => row.classList.remove("flash"), { once: true });
+        return true;
       },
       // sticky сам не сообщает, что упёрся в край: подложку получает последний чип у кромки, а прошлые чипы,
       // которые лежат под ним стопкой, прячутся — иначе их края торчат из-под более короткой даты
@@ -438,6 +508,11 @@ document.addEventListener("alpine:init", () => {
         this.go(detail.i);
       },
       close() { overlay.dismiss(); },
+      toMessage() {
+        const id = this.cur.msg;
+        this.close();
+        window.dispatchEvent(new CustomEvent("im-goto", { detail: { id } }));
+      },
       hide() {
         this.open = false;
         this.hi = "";
@@ -451,7 +526,8 @@ document.addEventListener("alpine:init", () => {
         let sizes = [];
         try { sizes = JSON.parse(a.dataset.sizes || "[]"); } catch (_) {}
         const thumb = a.querySelector("img");
-        return { full: a.dataset.full, save: a.dataset.save || "", preview: thumb?.currentSrc || thumb?.src || "", sizes };
+        const msg = Number(a.dataset.msg || a.closest("#messages > [data-id]")?.dataset.id) || 0;
+        return { full: a.dataset.full, save: a.dataset.save || "", preview: thumb?.currentSrc || thumb?.src || "", sizes, msg };
       },
       // снимок под ширину экрана, а не оригинал: на телефоне оригинал в 2560 px грузится секунды и греет его
       fit(item, zoomed) {

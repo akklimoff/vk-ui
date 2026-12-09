@@ -5,6 +5,7 @@
      @keydown.arrow-right.window="open && !typing($event) && step(1)">
   <div class="bar" :class="{ hidden: !chrome }">
     <span x-text="items.length > 1 ? `${i + 1} из ${items.length}` : ''"></span>
+    <button type="button" class="ib" x-show="cur.msg" @click="toMessage()" title="К сообщению" aria-label="К сообщению">{{ icon('message_outline_20') }}</button>
     <a class="ib" :href="cur.save" download title="Сохранить" aria-label="Сохранить" x-show="cur.save">{{ icon('download_outline_24') }}</a>
     <a class="ib" :href="cur.full" target="_blank" rel="noopener" title="Открыть оригинал" aria-label="Открыть оригинал">{{ icon('external_link_outline_24') }}</a>
     <button type="button" class="ib" @click="close()" aria-label="Закрыть">{{ icon('cancel_24') }}</button>

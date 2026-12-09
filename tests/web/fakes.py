@@ -25,9 +25,13 @@ class FakeVk:
         self.calls.append(("video", owner_id, video_id, access_key))
         return f"https://vk.com/video_ext.php?oid={owner_id}&id={video_id}&hash=h"
 
-    def history_page(self, peer_id, count, before_id=None):
-        self.calls.append(("history", peer_id, count, before_id))
+    def history_page(self, peer_id, count, before_id=None, after_id=None):
+        self.calls.append(("history", peer_id, count, before_id) if after_id is None else ("newer", peer_id, count, after_id))
         return {**HISTORY, "items": SENT["items"] + HISTORY["items"]} if self.sent else HISTORY
+
+    def history_around(self, peer_id, message_id, half):
+        self.calls.append(("around", peer_id, message_id, half))
+        return HISTORY
 
     def send(self, peer_id, text="", reply_to=None, attachment=""):
         self.calls.append(("send", peer_id, text, reply_to, attachment))

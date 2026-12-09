@@ -23,9 +23,12 @@ from web.render import is_hx
 DIALOGS = 60
 MAX_DIALOGS = 200
 SEARCH = 20
-PAGE = 40
+# getHistory отдаёт не больше 200 за раз: крупная страница — реже упираться в край ленты при быстрой прокрутке
+PAGE = 200
 # голова переписки: её отдаёт открытие чата и в ней же поллинг ищет новое — одна загрузка на оба
 HEAD = 50
+# окно вокруг сообщения, к которому перешли: по столько с каждой стороны
+AROUND = 100
 MEDIA_PAGE = 60
 MEDIA_TABS = {"photo": "Фото", "video": "Видео", "doc": "Файлы", "link": "Ссылки", "audio_message": "Голосовые"}
 VIDEO_REF = re.compile(r"(-?\d+)_(\d+)(?:_([0-9a-f]+))?$")
@@ -86,22 +89,47 @@ def create_router(settings, vk, render, safe_error, inbox) -> APIRouter:
         return Message(0, last_ts, last_from, "", "", "", False, False)
 
     def chat_ctx(peer_id: int, before: int | None = None, after: int | None = None, prev: Message | None = None,
-                 fresh: bool = False):
-        count = PAGE if before else HEAD
-        raw = head(peer_id, fresh=fresh) if before is None else history(peer_id, before)
+                 fresh: bool = False, since: int | None = None, around: int | None = None):
+        """before — страница старше, since — страница новее, around — окно вокруг сообщения, иначе голова чата
+        (after — только новее отрисованного). oldest и newest — края, за которыми у VK есть ещё сообщения."""
+        if around is not None:
+            raw = vk().history_around(peer_id, around, AROUND)
+        elif since is not None:
+            raw = vk().history_page(peer_id, PAGE, after_id=since)
+        elif before is not None:
+            raw = history(peer_id, before)
+        else:
+            raw = head(peer_id, fresh=fresh)
         messages, out_read = parse_history(raw, vk().me_id)
-        full_page = len(messages) >= count
-        if after:
-            messages = [m for m in messages if m.id > after]
+        oldest = newest = None
+        if around is not None:
+            older = [m for m in messages if m.id < around]
+            # неполная старшая половина ещё не значит начало чата: лишний запрос старых вернёт пустую страницу
+            oldest = older[0].id if older else None
+            newest = messages[-1].id if sum(m.id > around for m in messages) >= AROUND else None
+        elif since is not None:
+            # у новых краёв VK может отдать окно со сдвигом в старые: всё, что не новее since, уже на экране
+            messages = [m for m in messages if m.id > since]
+            newest = messages[-1].id if len(messages) >= PAGE else None
+        else:
+            full_page = len(messages) >= (PAGE if before else HEAD)
+            oldest = messages[0].id if messages and full_page else None
+            if after:
+                messages = [m for m in messages if m.id > after]
         convs = raw.get("conversations") or []
         peer = peer_of(convs[0], Profiles(raw)) if convs else None
         unread = int(convs[0].get("unread_count", 0)) if convs else 0
-        opening = convs and not after and not before and unread
+        opening = convs and not after and before is None and since is None and around is None and unread
         in_read = int(convs[0].get("in_read", 0)) if opening else None
         now = time.time()
         return {"peer": peer, "peer_id": peer_id, "rows": rows(messages, now, tz, prev, in_read), "unread": unread,
-                "out_read": out_read, "oldest": messages[0].id if messages and full_page else None,
-                "tz": tz, "now": now, "page": "im"}
+                "out_read": out_read, "oldest": oldest, "newest": newest, "tz": tz, "now": now, "page": "im"}
+
+    def rows_page(request: Request, ctx: dict, *, after: int | None = None, before: int | None = None,
+                  whole: bool = False, toast: str | None = None):
+        """whole — лента целиком заменяется этой страницей: сверху сентинел старых, как при открытии чата."""
+        return render.partial(request, "im_rows_page", {"chat": ctx, "after": after, "before": before, "whole": whole,
+                                                        "page": "im"}, toast=toast)
 
     def guard(call):
         try:
@@ -225,14 +253,23 @@ def create_router(settings, vk, render, safe_error, inbox) -> APIRouter:
 
     @router.get("/im/{peer_id}/messages")
     def messages_partial(request: Request, peer_id: int, after: int | None = None, before: int | None = None,
+                         since: int | None = None, latest: bool = False,
                          last_from: int | None = None, last_ts: float | None = None):
-        prev = rendered_tail(last_from, last_ts) if after is not None else None
+        """after — поллинг, before — старые, since — новые за окном перехода, latest — вернуться из окна к голове."""
+        prev = rendered_tail(last_from, last_ts) if after is not None or since is not None else None
         if after is None:
-            ctx = guard(lambda: chat_ctx(peer_id, before=before, after=after, prev=prev))
+            ctx = guard(lambda: chat_ctx(peer_id, before=before, prev=prev, since=since))
         else:
             with background():
                 ctx = guard(lambda: chat_ctx(peer_id, before=before, after=after, prev=prev))
-        return render.partial(request, "im_rows_page", {"chat": ctx, "after": after, "before": before, "page": "im"})
+        return rows_page(request, ctx, after=after, before=before, whole=latest)
+
+    @router.get("/im/{peer_id}/around/{message_id}")
+    def around_partial(request: Request, peer_id: int, message_id: int):
+        """Окно вокруг сообщения, к которому перешли из фото: заменяет ленту, новые догружаются снизу."""
+        if not is_hx(request):
+            return RedirectResponse(f"/im?sel={peer_id}", status_code=303)
+        return rows_page(request, guard(lambda: chat_ctx(peer_id, around=message_id)), whole=True)
 
     @router.get("/im/{peer_id}")
     def chat_partial(request: Request, peer_id: int):
@@ -244,7 +281,8 @@ def create_router(settings, vk, render, safe_error, inbox) -> APIRouter:
     @router.post("/im/{peer_id}/send")
     def send_message(request: Request, peer_id: int, text: str = Form(""), reply_to: str = Form(""),
                      voice: UploadFile | None = File(None), photos: list[UploadFile] = File([]),
-                     after: int = Form(0), last_from: int | None = Form(None), last_ts: float | None = Form(None)):
+                     after: int = Form(0), last_from: int | None = Form(None), last_ts: float | None = Form(None),
+                     latest: bool = Form(False)):
         text = text.strip()
         # на байт больше лимита — чтобы sniff_voice увидел превышение, не читая гигабайты
         data = voice.file.read(MAX_VOICE_BYTES + 1) if voice is not None and voice.filename else b""
@@ -280,12 +318,21 @@ def create_router(settings, vk, render, safe_error, inbox) -> APIRouter:
         # всё новое после отрисованного, а не только своё: иначе пришедшее перед отправкой
         # оказалось бы выше курсора и не дорисовалось
         try:
-            ctx = chat_ctx(peer_id, after=after, prev=rendered_tail(last_from, last_ts), fresh=True)
+            if latest:
+                ctx = chat_ctx(peer_id, fresh=True)
+            else:
+                ctx = chat_ctx(peer_id, after=after, prev=rendered_tail(last_from, last_ts), fresh=True)
         except Exception:
-            # сообщение уже ушло: композер очищается, чтобы его не отправили повторно, дорисует поллинг
-            return Response(headers={"HX-Trigger": json.dumps({"toast": "Отправлено"})})
-        return render.partial(request, "im_rows_page", {"chat": ctx, "after": after, "before": None, "page": "im"},
-                              toast="Отправлено")
+            # сообщение уже ушло: композер очищается, чтобы его не отправили повторно, дорисует поллинг;
+            # из окна перехода поллинг выключен — лента сама вернётся к голове чата
+            events = {"toast": "Отправлено", **({"im-latest": True} if latest else {})}
+            return Response(headers={"HX-Trigger": json.dumps(events)})
+        if not latest:
+            return rows_page(request, ctx, after=after, toast="Отправлено")
+        # отправлено из окна перехода: между окном и новым сообщением дыра, лента заменяется головой чата
+        response = rows_page(request, ctx, whole=True, toast="Отправлено")
+        response.headers.update({"HX-Retarget": "#messages", "HX-Reswap": "innerHTML"})
+        return response
 
     @router.post("/im/{peer_id}/warm")
     def warm_chat(peer_id: int):

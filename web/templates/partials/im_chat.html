@@ -1,7 +1,8 @@
 {% from "partials/im_icons.html" import icon %}
 {# ожидает chat: dict из chat_ctx #}
 {% set c = chat %}
-<div class="im-chat" x-data="chat({{ c.peer_id }}, {{ c.out_read }}, {{ c.unread }})" :class="{ 'with-panel': panel }">
+<div class="im-chat" x-data="chat({{ c.peer_id }}, {{ c.out_read }}, {{ c.unread }})" :class="{ 'with-panel': panel }"
+     @im-goto.window="goto($event.detail.id)" @im-latest="latest()">
   <div class="im-convo">
     <header class="im-chat-head">
       <button type="button" class="ib close" @click="$dispatch('im-close')" aria-label="Закрыть">{{ icon('cancel_24') }}</button>
@@ -27,11 +28,11 @@
           {% if not c.rows %}<div class="im-empty">Сообщений пока нет</div>{% endif %}
         </div>
       </div>
-      <button type="button" class="im-down" x-show="!atBottom" x-cloak @click="scrollBottom(true)" aria-label="К последним сообщениям">{{ icon('chevron_down_24') }}<b x-show="pending" x-text="pending"></b></button>
+      <button type="button" class="im-down" x-show="!atBottom || detached" x-cloak @click="detached ? latest() : scrollBottom(true)" aria-label="К последним сообщениям">{{ icon('chevron_down_24') }}<b x-show="pending" x-text="pending"></b></button>
     </div>
     <form class="im-composer" x-data="composer()" method="post" action="/im/{{ c.peer_id }}/send" enctype="multipart/form-data"
           hx-post="/im/{{ c.peer_id }}/send" hx-target="#messages" hx-swap="beforeend" hx-disabled-elt="find button[type=submit]"
-          hx-vals='js:{...lastRendered()}'
+          hx-vals='js:{...lastRendered(), latest: imDetached()}'
           @htmx:before-send="if ($event.detail.elt === $el) sending()"
           @htmx:after-request="if ($event.detail.elt === $el) sent($event.detail.successful && $event.detail.xhr.status < 300)" @im-reply.window="quote($event.detail)"
           @dragover.prevent @drop.prevent="addPhotos($event.dataTransfer.files)">
@@ -61,7 +62,7 @@
   <div id="media-slot" class="im-panel-slot" x-show="panel === 'media'" x-cloak></div>
   <div id="chat-state" data-out-read="{{ c.out_read }}" hidden></div>
   <div id="chat-poll" data-peer="{{ c.peer_id }}" hx-get="/im/{{ c.peer_id }}/messages"
-       hx-trigger="poke, every 3s [document.visibilityState === 'visible' && !imLive()], every 15s [document.visibilityState === 'visible']"
+       hx-trigger="poke[!imDetached()], every 3s [document.visibilityState === 'visible' && !imLive() && !imDetached()], every 15s [document.visibilityState === 'visible' && !imDetached()]"
        hx-target="#messages" hx-swap="beforeend" hx-sync="this:queue last"
        hx-vals='js:{...lastRendered()}'></div>
 </div>

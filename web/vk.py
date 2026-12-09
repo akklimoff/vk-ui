@@ -174,12 +174,20 @@ class VkClient:
             if not items or offset >= int(raw.get("count", 0)):
                 return frozenset(peers)
 
-    def history_page(self, peer_id: int, count: int, before_id: int | None = None) -> dict:
+    def history_page(self, peer_id: int, count: int, before_id: int | None = None, after_id: int | None = None) -> dict:
         params = dict(peer_id=peer_id, count=count, extended=1, fields=PROFILE_FIELDS, v=READ_API_VERSION)
         if before_id is not None:
             # offset считается от start_message_id: 1 — со следующего более старого сообщения
             params.update(start_message_id=before_id, offset=1)
+        elif after_id is not None:
+            # отрицательный offset — в сторону новых: окно из count сообщений сразу над start_message_id
+            params.update(start_message_id=after_id, offset=-count)
         return self.api.messages.getHistory(**params)
+
+    def history_around(self, peer_id: int, message_id: int, half: int) -> dict:
+        """До half сообщений новее message_id, само сообщение и более старые — всего не больше 2 × half."""
+        return self.api.messages.getHistory(peer_id=peer_id, count=2 * half, start_message_id=message_id,
+                                            offset=-half, extended=1, fields=PROFILE_FIELDS, v=READ_API_VERSION)
 
     def history_media(self, peer_id: int, media_type: str, count: int, start_from: str = "") -> dict:
         params = dict(peer_id=peer_id, media_type=media_type, count=count, photo_sizes=1, preserve_order=1,

@@ -119,11 +119,11 @@ def test_preview_counts_photos_and_names_new_kinds():
 
 
 def test_parse_media_takes_tiles_and_cursor():
-    raw = {"items": [{"attachment": {"type": "photo", "photo": {"sizes": [
+    raw = {"items": [{"message_id": 42, "attachment": {"type": "photo", "photo": {"sizes": [
         {"url": "https://t", "width": 320}, {"url": "https://f", "width": 1280}]}}},
         {"attachment": {"type": "video", "video": {}}}], "next_from": "n"}
     photos, cursor = parse_media(raw, "photo")
-    assert [(p.url, p.preview) for p in photos] == [("https://f", "https://t")] and cursor == "n"
+    assert [(p.url, p.preview, p.message_id) for p in photos] == [("https://f", "https://t", 42)] and cursor == "n"
     assert parse_media({"items": [], "next_from": "n"}, "photo") == ([], "")
     videos, _ = parse_media(raw, "video")
     assert [v.kind for v in videos] == ["video"]

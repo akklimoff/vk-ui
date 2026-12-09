@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -91,6 +91,7 @@ class Attachment:
     post: "Post | None" = None
     sizes: tuple[tuple[int, str], ...] = ()
     ref: str = ""
+    message_id: int = 0
 
     def fit(self, box: int) -> tuple[int, int]:
         """Размер превью в рамке box×box: заранее известный размер не даёт ленте прыгать, пока картинка грузится."""
@@ -368,7 +369,7 @@ def parse_media(raw: dict, media_type: str) -> tuple[list[Attachment], str]:
             continue
         media = photo_of(att.get("photo") or {}, PHOTO_TILE) if media_type == "photo" else attachment_of(att, profiles)
         if media.kind != "photo" or media.url:
-            found.append(media)
+            found.append(replace(media, message_id=int(item.get("message_id") or 0)))
     return found, (raw.get("next_from") or "") if items else ""
 
 
